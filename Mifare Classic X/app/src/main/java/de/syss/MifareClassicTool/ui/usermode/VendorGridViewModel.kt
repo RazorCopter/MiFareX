@@ -7,11 +7,10 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import de.syss.MifareClassicTool.data.model.VendorEntity
 import de.syss.MifareClassicTool.data.repository.VendorRepository
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.combine
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 
@@ -19,7 +18,6 @@ import kotlinx.coroutines.launch
  * ViewModel for the VendorGridScreen.
  * Manages vendor list with search/filter capabilities.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class VendorGridViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = VendorRepository(application)
@@ -30,11 +28,20 @@ class VendorGridViewModel(application: Application) : AndroidViewModel(applicati
     var isSearchVisible by mutableStateOf(false)
         private set
 
-    val vendors: Flow<List<VendorEntity>> = _searchQuery.flatMapLatest { query ->
-        if (query.isBlank()) {
-            repository.getAllVendors()
+    val vendors: Flow<List<VendorEntity>> = combine(
+        repository.getAllVendors(),
+        _searchQuery
+    ) { allVendors, query ->
+        val q = query.trim()
+        if (q.isEmpty()) {
+            allVendors
         } else {
-            repository.searchVendors(query)
+            allVendors.filter { v ->
+                v.name.contains(q, ignoreCase = true) ||
+                    (v.subtitle?.contains(q, ignoreCase = true) == true) ||
+                    v.category.displayName.contains(q, ignoreCase = true) ||
+                    v.category.name.contains(q, ignoreCase = true)
+            }
         }
     }
 

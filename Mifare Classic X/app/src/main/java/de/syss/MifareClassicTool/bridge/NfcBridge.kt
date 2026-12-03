@@ -91,8 +91,10 @@ class NfcBridge {
         try {
             reader.connect()
 
-            // ------- Step 2: pre-flight check -------
-            val preflightResult = runPreflight(reader, keys, payload, tagType)
+            // ------- Step 2: pre-flight check (build unified key map once) -------
+            val requiredSectors = collectRequiredSectors(payload)
+            val keyMap = buildKeyMapFromSectorKeys(keys, requiredSectors)
+            val preflightResult = runPreflight(reader, keyMap, requiredSectors, tagType)
             if (preflightResult !is PreflightResult.Ready) {
                 return@withContext WriteOperationResult.PreflightFailed(preflightResult)
             }
@@ -102,10 +104,10 @@ class NfcBridge {
             // ------- Step 3: write -------
             when (payload.writeMode) {
                 WriteMode.SELECTIVE_BLOCKS,
-                WriteMode.FULL_DUMP -> writeBlocks(reader, keys, payload)
+                WriteMode.FULL_DUMP -> writeBlocks(reader, keyMap, payload)
 
                 WriteMode.VALUE_BLOCK_INCREMENT,
-                WriteMode.VALUE_BLOCK_DECREMENT -> writeValueBlocks(reader, keys, payload)
+                WriteMode.VALUE_BLOCK_DECREMENT -> writeValueBlocks(reader, keyMap, payload)
             }
         } catch (e: TagLostException) {
             Log.e(TAG, "Tag lost during write operation", e)
@@ -145,7 +147,9 @@ class NfcBridge {
 
         try {
             reader.connect()
-            runPreflight(reader, keys, payload, tagType)
+            val requiredSectors = collectRequiredSectors(payload)
+            val keyMap = buildKeyMapFromSectorKeys(keys, requiredSectors)
+            runPreflight(reader, keyMap, requiredSectors, tagType)
         } catch (e: TagLostException) {
             PreflightResult.TagLost
         } catch (e: Exception) {
@@ -249,19 +253,21 @@ class NfcBridge {
      * This uses the MifareClassic API directly (via MCReader's public getters)
      * rather than MCReader's private authenticate(), keeping legacy code untouched.
      */
+    private fun collectRequiredSectors(payload: PayloadConfig): Set<Int> {
+        val required = mutableSetOf<Int>()
+        payload.blocks.forEach { required.add(it.sector) }
+        payload.valueBlockOps.forEach { required.add(it.sector) }
+        return required
+    }
+
     private fun runPreflight(
         reader: MCReader,
-        keys: List<SectorKey>,
-        payload: PayloadConfig,
+        keyMap: Map<Int, List<Array<ByteArray?>>>,
+        requiredSectors: Set<Int>,
         tagType: TagType
     ): PreflightResult {
 
         val actualSectorCount = reader.sectorCount
-
-        // --- 1. Collect all sectors that will be touched ---
-        val requiredSectors = mutableSetOf<Int>()
-        payload.blocks.forEach { requiredSectors.add(it.sector) }
-        payload.valueBlockOps.forEach { requiredSectors.add(it.sector) }
 
         if (requiredSectors.isEmpty()) {
             return PreflightResult.NoPayloadConfigured
@@ -281,7 +287,6 @@ class NfcBridge {
         // --- 3. Authenticate each required sector with the vendor's keys ---
         // Multiple SectorKey entries with the same sector are tried in sequence.
         val failedSectors = mutableListOf<Int>()
-        val keyMap = buildKeyMapFromSectorKeys(keys)
 
         for (sector in requiredSectors.sorted()) {
             val candidates = keyMap[sector]
@@ -334,11 +339,10 @@ class NfcBridge {
 
     private fun writeBlocks(
         reader: MCReader,
-        keys: List<SectorKey>,
+        keyMap: Map<Int, List<Array<ByteArray?>>>,
         payload: PayloadConfig
     ): WriteOperationResult {
         val results = mutableListOf<BlockWriteResult>()
-        val keyMap = buildKeyMapFromSectorKeys(keys)
 
         for (writeBlock in payload.blocks) {
             if (writeBlock.sector == 0 && writeBlock.block == 0 && !payload.writeManufacturerBlock) {
@@ -366,11 +370,10 @@ class NfcBridge {
 
     private fun writeValueBlocks(
         reader: MCReader,
-        keys: List<SectorKey>,
+        keyMap: Map<Int, List<Array<ByteArray?>>>,
         payload: PayloadConfig
     ): WriteOperationResult {
         val results = mutableListOf<BlockWriteResult>()
-        val keyMap = buildKeyMapFromSectorKeys(keys)
 
         for (op in payload.valueBlockOps) {
             val candidates = keyMap.get(op.sector)
@@ -434,6 +437,8 @@ class NfcBridge {
 
     /**
      * Try writeValueBlock with every candidate key pair until one succeeds.
+     * Once writeValueBlock returns 0, the tag has already been mutated, so we
+     * never retry writeValueBlock with another key (prevents double charge/credit).
      */
     private fun tryValueBlockWithAllKeys(
         reader: MCReader,
@@ -443,41 +448,63 @@ class NfcBridge {
         increment: Boolean,
         candidates: List<Array<ByteArray?>>
     ): BlockWriteResult {
-        var writeSucceeded = false
+        var sawNonValueBlock = false
         for ((i, keyPair) in candidates.withIndex()) {
             val keyB = keyPair[1]
             val keyA = keyPair[0]
 
             if (keyB != null) {
-                val before = readBlock(reader, sector, block, keyB, true)?.let(::decodeValueBlock)
-                if (before != null) {
-                    val code = reader.writeValueBlock(sector, block, value, increment, keyB, true)
-                    if (code == 0) {
-                        writeSucceeded = true
-                        val expected = if (increment) before + value else before - value
-                        val after = readBlock(reader, sector, block, keyB, true)?.let(::decodeValueBlock)
-                        if (after == expected) return BlockWriteResult(sector, block, 0)
-                        Log.w(TAG, "Value read-back mismatch S${sector}B${block} with KeyB")
+                val rawHex = readBlock(reader, sector, block, keyB, true)
+                if (rawHex != null) {
+                    val before = decodeValueBlock(rawHex)
+                    if (before == null) {
+                        sawNonValueBlock = true
+                    } else {
+                        val expectedLong = if (increment) before.toLong() + value.toLong() else before.toLong() - value.toLong()
+                        if (expectedLong !in Int.MIN_VALUE..Int.MAX_VALUE || (!increment && before >= 0 && expectedLong < 0L)) {
+                            Log.w(TAG, "Value Block bounds/overflow rejected S${sector}B${block}: before=$before, delta=${if (increment) "+" else "-"}$value")
+                            return BlockWriteResult(sector, block, 7)
+                        }
+                        val code = reader.writeValueBlock(sector, block, value, increment, keyB, true)
+                        if (code == 0) {
+                            val expected = expectedLong.toInt()
+                            val after = readBlock(reader, sector, block, keyB, true)?.let(::decodeValueBlock)
+                                ?: keyA?.let { readBlock(reader, sector, block, it, false)?.let(::decodeValueBlock) }
+                            if (after == expected) return BlockWriteResult(sector, block, 0)
+                            Log.w(TAG, "Value read-back mismatch S${sector}B${block} after KeyB write")
+                            return BlockWriteResult(sector, block, 5)
+                        }
+                        Log.d(TAG, "Candidate #$i KeyB failed VB S${sector}B${block} (code=$code)")
                     }
-                    Log.d(TAG, "Candidate #$i KeyB failed VB S${sector}B${block} (code=$code)")
                 }
             }
             if (keyA != null) {
-                val before = readBlock(reader, sector, block, keyA, false)?.let(::decodeValueBlock)
-                if (before != null) {
-                    val code = reader.writeValueBlock(sector, block, value, increment, keyA, false)
-                    if (code == 0) {
-                        writeSucceeded = true
-                        val expected = if (increment) before + value else before - value
-                        val after = readBlock(reader, sector, block, keyA, false)?.let(::decodeValueBlock)
-                        if (after == expected) return BlockWriteResult(sector, block, 0)
-                        Log.w(TAG, "Value read-back mismatch S${sector}B${block} with KeyA")
+                val rawHex = readBlock(reader, sector, block, keyA, false)
+                if (rawHex != null) {
+                    val before = decodeValueBlock(rawHex)
+                    if (before == null) {
+                        sawNonValueBlock = true
+                    } else {
+                        val expectedLong = if (increment) before.toLong() + value.toLong() else before.toLong() - value.toLong()
+                        if (expectedLong !in Int.MIN_VALUE..Int.MAX_VALUE || (!increment && before >= 0 && expectedLong < 0L)) {
+                            Log.w(TAG, "Value Block bounds/overflow rejected S${sector}B${block}: before=$before, delta=${if (increment) "+" else "-"}$value")
+                            return BlockWriteResult(sector, block, 7)
+                        }
+                        val code = reader.writeValueBlock(sector, block, value, increment, keyA, false)
+                        if (code == 0) {
+                            val expected = expectedLong.toInt()
+                            val after = readBlock(reader, sector, block, keyA, false)?.let(::decodeValueBlock)
+                                ?: keyB?.let { readBlock(reader, sector, block, it, true)?.let(::decodeValueBlock) }
+                            if (after == expected) return BlockWriteResult(sector, block, 0)
+                            Log.w(TAG, "Value read-back mismatch S${sector}B${block} after KeyA write")
+                            return BlockWriteResult(sector, block, 5)
+                        }
+                        Log.d(TAG, "Candidate #$i KeyA failed VB S${sector}B${block} (code=$code)")
                     }
-                    Log.d(TAG, "Candidate #$i KeyA failed VB S${sector}B${block} (code=$code)")
                 }
             }
         }
-        return BlockWriteResult(sector, block, if (writeSucceeded) 5 else 4)
+        return BlockWriteResult(sector, block, if (sawNonValueBlock) 6 else 4)
     }
 
     // ===================================================================
@@ -515,7 +542,8 @@ class NfcBridge {
      * iterates through them in order until one authenticates.
      */
     private fun buildKeyMapFromSectorKeys(
-        keys: List<SectorKey>
+        keys: List<SectorKey>,
+        requiredSectors: Set<Int> = emptySet()
     ): Map<Int, List<Array<ByteArray?>>> {
         val result = mutableMapOf<Int, MutableList<Array<ByteArray?>>>()
         for (sk in keys) {
@@ -523,6 +551,9 @@ class NfcBridge {
             sk.keyA?.let { pair[0] = Common.hex2Bytes(it) }
             sk.keyB?.let { pair[1] = Common.hex2Bytes(it) }
             result.getOrPut(sk.sector) { mutableListOf() }.add(pair)
+        }
+        for (sector in requiredSectors) {
+            result.getOrPut(sector) { mutableListOf() }
         }
         
         // Always append the default factory key as a fallback for every referenced sector

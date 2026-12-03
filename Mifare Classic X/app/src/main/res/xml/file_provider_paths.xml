@@ -28,4 +28,7 @@
     <files-path
         name="internal_uid_log"
         path="MifareClassicTool/" />
+    <cache-path
+        name="qr_codes"
+        path="qr_codes/" />
 </paths>

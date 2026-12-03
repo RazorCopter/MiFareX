@@ -19,7 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -29,6 +29,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.NotFoundException
 import de.syss.MifareClassicTool.data.model.VendorEntity
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,10 +138,14 @@ fun QrScannerScreen(
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                     val executor = Executors.newSingleThreadExecutor()
                     val reader = MultiFormatReader()
+                    val scanLocked = AtomicBoolean(false)
+                    var boundCameraProvider: ProcessCameraProvider? = null
+                    var activeAnalysis: ImageAnalysis? = null
 
                     cameraProviderFuture.addListener({
                         try {
                             val cameraProvider = cameraProviderFuture.get()
+                            boundCameraProvider = cameraProvider
                             val preview = Preview.Builder().build()
                             preview.setSurfaceProvider(previewView.surfaceProvider)
 
@@ -151,24 +156,28 @@ fun QrScannerScreen(
                             val imageAnalysis = ImageAnalysis.Builder()
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
+                            activeAnalysis = imageAnalysis
 
                             imageAnalysis.setAnalyzer(executor) { imageProxy ->
-                                if (!scanComplete) {
-                                    val planes = imageProxy.planes
-                                    val yPlane = planes[0]
+                                if (!scanLocked.get()) {
+                                    val yPlane = imageProxy.planes[0]
                                     val yBuffer = yPlane.buffer
-                                    val yBytes = ByteArray(yBuffer.remaining())
-                                    yBuffer.get(yBytes)
+                                    val rowStride = yPlane.rowStride
+                                    val width = imageProxy.width
+                                    val height = imageProxy.height
+                                    val remaining = yBuffer.remaining()
+                                    val yBytes = ByteArray(maxOf(remaining, rowStride * height))
+                                    yBuffer.get(yBytes, 0, remaining)
 
                                     try {
                                         val source = com.google.zxing.PlanarYUVLuminanceSource(
                                             yBytes,
-                                            imageProxy.width,
-                                            imageProxy.height,
+                                            rowStride,
+                                            height,
                                             0,
                                             0,
-                                            imageProxy.width,
-                                            imageProxy.height,
+                                            width,
+                                            height,
                                             false
                                         )
                                         val binaryBitmap = com.google.zxing.BinaryBitmap(
@@ -176,26 +185,27 @@ fun QrScannerScreen(
                                         )
                                         val result = reader.decodeWithState(binaryBitmap)
 
-                                        scanComplete = true
-                                        val vendor = QrCodeGenerator.decodeQrContent(result.text)
-                                        if (vendor != null) {
+                                        if (scanLocked.compareAndSet(false, true)) {
+                                            val vendor = QrCodeGenerator.decodeQrContent(result.text)
                                             ContextCompat.getMainExecutor(context).execute {
-                                                viewModel.importVendor(
-                                                    vendor,
-                                                    onSuccess = {
-                                                        onVendorScanned(vendor)
-                                                        onBackClick()
-                                                    },
-                                                    onError = { error ->
-                                                        errorMessage = error
-                                                        scanComplete = false
-                                                    }
-                                                )
-                                            }
-                                        } else {
-                                            ContextCompat.getMainExecutor(context).execute {
-                                                errorMessage = "QR Code non valido"
-                                                scanComplete = false
+                                                scanComplete = true
+                                                if (vendor != null) {
+                                                    viewModel.importVendor(
+                                                        vendor,
+                                                        onSuccess = {
+                                                            onVendorScanned(vendor)
+                                                        },
+                                                        onError = { error ->
+                                                            errorMessage = error
+                                                            scanComplete = false
+                                                            scanLocked.set(false)
+                                                        }
+                                                    )
+                                                } else {
+                                                    errorMessage = "QR Code non valido"
+                                                    scanComplete = false
+                                                    scanLocked.set(false)
+                                                }
                                             }
                                         }
                                         reader.reset()
@@ -221,6 +231,8 @@ fun QrScannerScreen(
                     }, ContextCompat.getMainExecutor(context))
 
                     onDispose {
+                        activeAnalysis?.clearAnalyzer()
+                        boundCameraProvider?.unbindAll()
                         executor.shutdown()
                     }
                 }

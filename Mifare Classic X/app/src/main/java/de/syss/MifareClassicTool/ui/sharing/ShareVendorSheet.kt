@@ -18,6 +18,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import de.syss.MifareClassicTool.data.model.VendorEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
@@ -32,7 +34,10 @@ fun ShareVendorSheet(
     var isGenerating by remember { mutableStateOf(true) }
 
     LaunchedEffect(vendor) {
-        qrBitmap = QrCodeGenerator.generateQrCodeForVendor(vendor, 512)
+        isGenerating = true
+        qrBitmap = withContext(Dispatchers.Default) {
+            QrCodeGenerator.generateQrCodeForVendor(vendor, 512)
+        }
         isGenerating = false
     }
 
@@ -83,8 +88,9 @@ fun ShareVendorSheet(
                     }
                 } ?: run {
                     Text(
-                        "Errore nella generazione del QR Code",
-                        color = MaterialTheme.colorScheme.error
+                        "Profilo troppo grande per un QR Code. Usa Import/Export JSON.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 }
             }
@@ -135,7 +141,8 @@ private fun shareQrCodeFile(context: android.content.Context, bitmap: Bitmap, ve
         val cachePath = File(context.cacheDir, "qr_codes")
         cachePath.mkdirs()
 
-        val filename = "${vendorName.replace(" ", "_")}_qr_${System.currentTimeMillis()}.png"
+        val safeName = vendorName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "vendor" }
+        val filename = "${safeName}_qr_${System.currentTimeMillis()}.png"
         val file = File(cachePath, filename)
 
         FileOutputStream(file).use { fos ->
@@ -158,5 +165,10 @@ private fun shareQrCodeFile(context: android.content.Context, bitmap: Bitmap, ve
         context.startActivity(Intent.createChooser(intent, "Condividi QR Code"))
     } catch (e: Exception) {
         e.printStackTrace()
+        android.widget.Toast.makeText(
+            context,
+            "Impossibile condividere il QR Code: ${e.localizedMessage ?: "errore"}",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
     }
 }

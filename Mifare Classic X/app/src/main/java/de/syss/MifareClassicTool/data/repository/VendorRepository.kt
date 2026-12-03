@@ -60,9 +60,19 @@ class VendorRepository internal constructor(
 
     suspend fun duplicateVendor(vendorId: String): VendorEntity? {
         val vendor = dao.getVendorById(vendorId) ?: return null
+        val clonedIconUri = vendor.iconUri?.let { originalPath ->
+            val src = VendorIconStorage.managedFile(appContext, originalPath)
+            if (src != null && src.isFile) {
+                val dest = java.io.File(VendorIconStorage.directory(appContext), "${UUID.randomUUID()}.jpg")
+                runCatching { src.copyTo(dest, overwrite = true); dest.absolutePath }.getOrNull()
+            } else {
+                null
+            }
+        }
         val copy = vendor.copy(
             id = UUID.randomUUID().toString(),
             name = "${vendor.name} (Copia)",
+            iconUri = clonedIconUri,
             createdAt = System.currentTimeMillis(),
             updatedAt = System.currentTimeMillis(),
             writeCount = 0,
@@ -217,6 +227,15 @@ class VendorRepository internal constructor(
 
     suspend fun saveUid(uid: String, vendorId: String, label: String? = null) {
         uidDao.insert(UidEntry(uid = uid.lowercase(), vendorId = vendorId, label = label))
+    }
+
+    suspend fun reassociateUid(uid: String, newVendorId: String) {
+        val normalized = uid.lowercase()
+        val existing = uidDao.getByUid(normalized)
+        uidDao.insert(
+            existing?.copy(vendorId = newVendorId)
+                ?: UidEntry(uid = normalized, vendorId = newVendorId)
+        )
     }
 
     suspend fun deleteUid(uid: String) = uidDao.deleteByUid(uid.lowercase())

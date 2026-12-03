@@ -26,7 +26,7 @@ class UidManagerViewModel(application: Application) : AndroidViewModel(applicati
     fun reassociate(uid: String, newVendorId: String, newLabel: String) {
         viewModelScope.launch {
             try {
-                repository.saveUid(uid, newVendorId, newLabel)
+                repository.saveUid(uid, newVendorId, newLabel.trim().ifBlank { null })
                 android.widget.Toast.makeText(getApplication(), "UID riassociato con successo", android.widget.Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -44,11 +44,26 @@ class UidManagerViewModel(application: Application) : AndroidViewModel(applicati
     fun addManualUid(uid: String, label: String, vendorId: String) {
         viewModelScope.launch {
             try {
-                val formattedUid = uid.trim().uppercase()
-                if (formattedUid.isNotEmpty() && label.isNotEmpty()) {
-                    repository.saveUid(formattedUid, vendorId, label)
-                    android.widget.Toast.makeText(getApplication(), "UID associato con successo", android.widget.Toast.LENGTH_SHORT).show()
+                val formattedUid = uid.replace(Regex("\\s+"), "").lowercase()
+                val trimmedLabel = label.trim()
+                if (!formattedUid.matches(Regex("^[0-9a-f]+$")) || formattedUid.length !in setOf(8, 14, 20)) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "UID non valido: servono 8, 14 o 20 caratteri hex",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
                 }
+                if (trimmedLabel.isEmpty()) {
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        "Inserisci una label per il proprietario",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                repository.saveUid(formattedUid, vendorId, trimmedLabel)
+                android.widget.Toast.makeText(getApplication(), "UID associato con successo", android.widget.Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 e.printStackTrace()
                 android.widget.Toast.makeText(getApplication(), "Errore salvataggio UID: ${e.message}", android.widget.Toast.LENGTH_LONG).show()

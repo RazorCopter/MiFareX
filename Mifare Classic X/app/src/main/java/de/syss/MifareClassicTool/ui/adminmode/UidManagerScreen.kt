@@ -366,9 +366,9 @@ fun ManualUidDialog(
     var labelText by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var selectedVendor by remember { mutableStateOf<VendorEntity?>(null) }
-
-    // Light validation: allow only hex chars and spaces, remove spaces for validation
-    val isUidValid = uidText.replace(Regex("\\s+"), "").matches(Regex("^[0-9A-Fa-f]+$"))
+    // Align with VendorImportValidator: standard NFC UIDs are 4, 7, or 10 bytes (8, 14, or 20 hex chars)
+    val cleanedUid = uidText.replace(Regex("\\s+"), "")
+    val isUidValid = cleanedUid.matches(Regex("^[0-9A-Fa-f]+$")) && cleanedUid.length in setOf(8, 14, 20)
     val isLabelValid = labelText.trim().isNotEmpty() && labelText.length <= 50
 
     AlertDialog(
@@ -388,7 +388,7 @@ fun ManualUidDialog(
                     isError = uidText.isNotEmpty() && !isUidValid,
                     supportingText = {
                         if (uidText.isNotEmpty() && !isUidValid) {
-                            Text("Solo caratteri esadecimali (0-9, A-F)")
+                            Text("Inserisci 8, 14 o 20 caratteri esadecimali (4, 7 o 10 byte)")
                         }
                     }
                 )

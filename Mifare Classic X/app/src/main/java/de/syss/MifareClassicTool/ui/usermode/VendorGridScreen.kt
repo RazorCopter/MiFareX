@@ -158,7 +158,15 @@ fun VendorGridScreen(
                 }
 
                 if (vendors.isEmpty()) {
-                    EmptyVendorState(onAddClick = onAddVendorClick, nfcStatus = nfcStatus, modifier = Modifier.fillMaxSize())
+                    if (searchQuery.isNotBlank()) {
+                        EmptySearchState(
+                            query = searchQuery,
+                            onClearSearch = { viewModel.updateSearch("") },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        EmptyVendorState(onAddClick = onAddVendorClick, nfcStatus = nfcStatus, modifier = Modifier.fillMaxSize())
+                    }
                 } else {
                     LazyVerticalGrid(
                         columns = if (isGridView) GridCells.Fixed(2) else GridCells.Fixed(1),
@@ -275,6 +283,36 @@ private fun EmptyVendorState(
             Icon(Icons.Filled.Add, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
             Text("Crea il primo vendor", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun EmptySearchState(
+    query: String,
+    onClearSearch: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(64.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+        Text("Nessun risultato", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            "Nessun profilo corrisponde a «$query».",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(onClick = onClearSearch) {
+            Icon(Icons.Filled.Close, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Cancella ricerca")
         }
     }
 }

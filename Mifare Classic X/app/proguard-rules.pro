@@ -14,6 +14,7 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class *
 -keep @androidx.room.Dao interface *
+-keep class de.syss.MifareClassicTool.data.db.DailyStat { *; }
 -dontwarn androidx.room.paging.**
 
 # ===== Legacy Java (Activities + Core) — never obfuscate =====

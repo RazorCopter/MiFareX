@@ -8,6 +8,7 @@ import de.syss.MifareClassicTool.ui.auth.LockScreen
 import de.syss.MifareClassicTool.ui.components.NfcProgressStepper
 import de.syss.MifareClassicTool.ui.onboarding.OnboardingScreen
 import de.syss.MifareClassicTool.ui.theme.MctxTheme
+import de.syss.MifareClassicTool.ui.theme.ThemeMode
 import org.junit.Rule
 import org.junit.Test
 
@@ -19,7 +20,7 @@ class PremiumUiSmokeTest {
     @Test
     fun onboarding_exposesBrandAndPrimaryAction() {
         composeRule.setContent {
-            MctxTheme(darkTheme = true) { OnboardingScreen(onFinish = {}) }
+            MctxTheme(themeMode = ThemeMode.DARK) { OnboardingScreen(onFinish = {}) }
         }
 
         composeRule.onNodeWithText("MiFareX").assertIsDisplayed()
@@ -29,7 +30,7 @@ class PremiumUiSmokeTest {
     @Test
     fun lockScreen_explainsProtectedAccess() {
         composeRule.setContent {
-            MctxTheme(darkTheme = true) { LockScreen(onUnlockClick = {}) }
+            MctxTheme(themeMode = ThemeMode.DARK) { LockScreen(onUnlockClick = {}) }
         }
 
         composeRule.onNodeWithText("Conferma la tua identità").assertIsDisplayed()

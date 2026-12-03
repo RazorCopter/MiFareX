@@ -30,8 +30,12 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,12 +43,19 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -69,8 +80,14 @@ fun ImportExportScreen(
     val state = viewModel.state
     val vendorCount = viewModel.vendorCount
     val uidCount = viewModel.uidCount
+    val autoBackupCount = viewModel.autoBackupCount
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var showExportEncryptDialog by remember { mutableStateOf(false) }
+
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.let(viewModel::exportToUri)
+        val pass = pendingExportPassphrase
+        pendingExportPassphrase = null
+        uri?.let { viewModel.exportToUri(it, pass) }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::importFromUri)
@@ -111,23 +128,31 @@ fun ImportExportScreen(
                 item {
                     FileActionCard(
                         title = "Esporta backup JSON",
-                        description = if (vendorCount > 0) "Salva profili, configurazioni e associazioni UID." else "Crea prima almeno un vendor.",
+                        description = if (vendorCount > 0) "Salva profili e UID in chiaro oppure cifrati con password (AES-256)." else "Crea prima almeno un vendor.",
                         icon = Icons.Filled.FileUpload,
                         enabled = state !is ImportExportState.Loading && vendorCount > 0,
-                        onClick = {
-                            val timestamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
-                            exportLauncher.launch("mctx_vendors_$timestamp.json")
-                        }
+                        onClick = { showExportEncryptDialog = true }
                     )
                 }
                 item {
                     FileActionCard(
                         title = "Importa con validazione",
-                        description = "Seleziona un JSON. Schema e contenuti vengono verificati prima della sostituzione.",
+                        description = "Seleziona un JSON (in chiaro o cifrato). Schema e contenuti vengono verificati prima della sostituzione.",
                         icon = Icons.Filled.FileDownload,
                         enabled = state !is ImportExportState.Loading,
                         onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }
                     )
+                }
+                if (autoBackupCount > 0) {
+                    item {
+                        FileActionCard(
+                            title = "Ripristina ultimo auto-backup",
+                            description = "$autoBackupCount snapshot locali privati disponibili sul dispositivo.",
+                            icon = Icons.Filled.Restore,
+                            enabled = state !is ImportExportState.Loading,
+                            onClick = { viewModel.restoreLatestAutoBackup() }
+                        )
+                    }
                 }
                 item {
                     FileActionCard(
@@ -160,6 +185,77 @@ fun ImportExportScreen(
                 }
             }
         }
+    }
+
+    if (showExportEncryptDialog) {
+        var passphrase by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showExportEncryptDialog = false },
+            icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Opzioni esportazione") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Inserisci una password per cifrare il backup con AES-256-GCM, oppure lascia vuoto per esportare in JSON standard.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Password (opzionale)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val trimmedPass = passphrase.ifBlank { null }
+                    pendingExportPassphrase = trimmedPass
+                    showExportEncryptDialog = false
+                    val timestamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+                    val suffix = if (trimmedPass != null) "_enc" else ""
+                    exportLauncher.launch("mctx_vendors_$timestamp$suffix.json")
+                }) {
+                    Text(if (passphrase.isBlank()) "Esporta in chiaro" else "Esporta cifrato")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportEncryptDialog = false }) { Text("Annulla") }
+            }
+        )
+    }
+
+    if (viewModel.pendingEncryptedImportJson != null) {
+        var passphrase by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissEncryptedImport() },
+            icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Backup cifrato") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Inserisci la password per decifrare e importare il file selezionato.")
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = passphrase.isNotEmpty(),
+                    onClick = { viewModel.decryptAndImport(passphrase) }
+                ) { Text("Decifra e importa") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissEncryptedImport() }) { Text("Annulla") }
+            }
+        )
     }
 }
 

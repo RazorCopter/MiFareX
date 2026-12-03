@@ -7,6 +7,7 @@ import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.fragment.app.FragmentActivity
 import androidx.core.content.edit
 import androidx.activity.compose.setContent
@@ -18,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -35,11 +37,22 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 class ComposeActivity : FragmentActivity() {
 
+    companion object {
+        private const val LOCK_TIMEOUT_MS = 2 * 60 * 1000L // 2 minutes in background
+        private const val KEY_IS_UNLOCKED = "mctx_is_unlocked"
+        private const val KEY_LAST_STOPPED_AT = "mctx_last_stopped_at"
+    }
+
     private var nfcAdapter: NfcAdapter? = null
     private var pendingIntent: PendingIntent? = null
     private var nfcFilters: Array<IntentFilter>? = null
 
     private val vendorWriteViewModel: VendorWriteViewModel by viewModels()
+
+    private var isUnlocked by mutableStateOf(false)
+    private var biometricLockEnabled by mutableStateOf(true)
+    private var flagSecureEnabled by mutableStateOf(true)
+    private var lastStoppedAt: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Install splash screen — must be called before setContent/super.onCreate
@@ -52,6 +65,14 @@ class ComposeActivity : FragmentActivity() {
 
         val prefs = getSharedPreferences("mfarex_prefs", MODE_PRIVATE)
         val onboardingDone = prefs.getBoolean("onboarding_done", false)
+        biometricLockEnabled = prefs.getBoolean("biometric_lock_enabled", true)
+        flagSecureEnabled = prefs.getBoolean("flag_secure_enabled", true)
+        applyFlagSecure(flagSecureEnabled)
+
+        val biometricAvailable = BiometricAuthManager.isAvailable(this)
+        isUnlocked = savedInstanceState?.getBoolean(KEY_IS_UNLOCKED)
+            ?: !(biometricLockEnabled && biometricAvailable)
+        lastStoppedAt = savedInstanceState?.getLong(KEY_LAST_STOPPED_AT) ?: 0L
 
         setContent {
             val themeModeStr = prefs.getString("theme_mode", ThemeMode.AUTO.name) ?: ThemeMode.AUTO.name
@@ -60,7 +81,6 @@ class ComposeActivity : FragmentActivity() {
 
             MctxTheme(themeMode = themeMode, useDynamicColor = useDynamicColor) {
                 var showOnboarding by remember { mutableStateOf(!onboardingDone) }
-                var isUnlocked by remember { mutableStateOf(!BiometricAuthManager.isAvailable(this)) }
                 var authError by remember { mutableStateOf<String?>(null) }
 
                 when {
@@ -77,7 +97,10 @@ class ComposeActivity : FragmentActivity() {
                                 authError = null
                                 BiometricAuthManager.authenticate(this) { result ->
                                     when (result) {
-                                        is AuthResult.Success -> isUnlocked = true
+                                        is AuthResult.Success -> {
+                                            isUnlocked = true
+                                            enableNfcForegroundDispatch()
+                                        }
                                         is AuthResult.Cancelled -> Unit
                                         is AuthResult.Error -> authError = result.message
                                     }
@@ -87,7 +110,10 @@ class ComposeActivity : FragmentActivity() {
                         LaunchedEffect(Unit) {
                             BiometricAuthManager.authenticate(this@ComposeActivity) { result ->
                                 when (result) {
-                                    is AuthResult.Success -> isUnlocked = true
+                                    is AuthResult.Success -> {
+                                        isUnlocked = true
+                                        enableNfcForegroundDispatch()
+                                    }
                                     is AuthResult.Cancelled -> Unit
                                     is AuthResult.Error -> authError = result.message
                                 }
@@ -105,19 +131,59 @@ class ComposeActivity : FragmentActivity() {
                         onDynamicColorToggle = { enabled ->
                             useDynamicColor = enabled
                             prefs.edit { putBoolean("dynamic_color", enabled) }
+                        },
+                        biometricLockEnabled = biometricLockEnabled,
+                        onBiometricLockToggle = { enabled ->
+                            biometricLockEnabled = enabled
+                            prefs.edit { putBoolean("biometric_lock_enabled", enabled) }
+                        },
+                        flagSecureEnabled = flagSecureEnabled,
+                        onFlagSecureToggle = { enabled ->
+                            flagSecureEnabled = enabled
+                            prefs.edit { putBoolean("flag_secure_enabled", enabled) }
+                            applyFlagSecure(enabled)
                         }
                     )
                 }
             }
         }
 
-        // Handle NFC tag delivered via cold-start intent (activity not yet in foreground)
-        handleNfcIntent(intent)
+        // Handle NFC tag delivered via cold-start intent (only if unlocked)
+        if (isUnlocked) {
+            handleNfcIntent(intent)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_IS_UNLOCKED, isUnlocked)
+        outState.putLong(KEY_LAST_STOPPED_AT, lastStoppedAt)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (biometricLockEnabled &&
+            BiometricAuthManager.isAvailable(this) &&
+            lastStoppedAt > 0L &&
+            System.currentTimeMillis() - lastStoppedAt >= LOCK_TIMEOUT_MS
+        ) {
+            isUnlocked = false
+        }
+        lastStoppedAt = 0L
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            lastStoppedAt = System.currentTimeMillis()
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        enableNfcForegroundDispatch()
+        if (isUnlocked) {
+            enableNfcForegroundDispatch()
+        }
         // Trigger auto-backup (best-effort, every 24h)
         lifecycleScope.launch { AutoBackupManager.runIfNeeded(this@ComposeActivity) }
     }
@@ -130,7 +196,20 @@ class ComposeActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNfcIntent(intent)
+        if (isUnlocked) {
+            handleNfcIntent(intent)
+        }
+    }
+
+    private fun applyFlagSecure(enabled: Boolean) {
+        if (enabled) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     private fun setupNfcForegroundDispatch() {
@@ -148,13 +227,16 @@ class ComposeActivity : FragmentActivity() {
     }
 
     private fun enableNfcForegroundDispatch() {
-        nfcAdapter?.enableForegroundDispatch(
-            this, pendingIntent, nfcFilters,
-            arrayOf(
-                arrayOf("android.nfc.tech.MifareClassic"),
-                arrayOf("android.nfc.tech.NfcA")
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        try {
+            nfcAdapter?.enableForegroundDispatch(
+                this, pendingIntent, nfcFilters,
+                arrayOf(
+                    arrayOf("android.nfc.tech.MifareClassic"),
+                    arrayOf("android.nfc.tech.NfcA")
+                )
             )
-        )
+        } catch (_: IllegalStateException) {}
     }
 
     private fun disableNfcForegroundDispatch() {
@@ -180,7 +262,11 @@ fun MctxApp(
     currentThemeMode: ThemeMode = ThemeMode.AUTO,
     onThemeModeChanged: (ThemeMode) -> Unit = {},
     useDynamicColor: Boolean = true,
-    onDynamicColorToggle: (Boolean) -> Unit = {}
+    onDynamicColorToggle: (Boolean) -> Unit = {},
+    biometricLockEnabled: Boolean = true,
+    onBiometricLockToggle: (Boolean) -> Unit = {},
+    flagSecureEnabled: Boolean = true,
+    onFlagSecureToggle: (Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -258,7 +344,11 @@ fun MctxApp(
             currentThemeMode = currentThemeMode,
             onThemeModeChanged = onThemeModeChanged,
             useDynamicColor = useDynamicColor,
-            onDynamicColorToggle = onDynamicColorToggle
+            onDynamicColorToggle = onDynamicColorToggle,
+            biometricLockEnabled = biometricLockEnabled,
+            onBiometricLockToggle = onBiometricLockToggle,
+            flagSecureEnabled = flagSecureEnabled,
+            onFlagSecureToggle = onFlagSecureToggle
         )
     }
 }

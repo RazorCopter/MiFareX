@@ -34,6 +34,7 @@ data class StatsUiState(
     val successCount: Int = 0,
     val failedCount: Int = 0,
     val partialCount: Int = 0,
+    val blockedCount: Int = 0,
     val successRate: Float = 0f,
     val mostUsedVendor: String? = null,
     val dailyStats: List<DailyStat> = emptyList(),
@@ -62,9 +63,11 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
 
             val total = dao.getTotalCount()
             val writes = dao.getTotalWriteCount()
+            val successfulWrites = dao.getSuccessfulWriteCount()
             val success = dao.getCountByOutcome(OperationOutcome.SUCCESS)
             val failed = dao.getCountByOutcome(OperationOutcome.FAILED)
             val partial = dao.getCountByOutcome(OperationOutcome.PARTIAL)
+            val blocked = dao.getCountByOutcome(OperationOutcome.BLOCKED)
             val topVendor = dao.getMostUsedVendorName()
 
             // Last 7 days
@@ -76,7 +79,7 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
             }.timeInMillis
             val daily = dao.getDailyStats(since)
 
-            val rate = if (total > 0) success.toFloat() / total.toFloat() else 0f
+            val rate = if (writes > 0) successfulWrites.toFloat() / writes.toFloat() else 0f
 
             _uiState.value = StatsUiState(
                 totalOperations = total,
@@ -84,6 +87,7 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 successCount = success,
                 failedCount = failed,
                 partialCount = partial,
+                blockedCount = blocked,
                 successRate = rate,
                 mostUsedVendor = topVendor,
                 dailyStats = daily,

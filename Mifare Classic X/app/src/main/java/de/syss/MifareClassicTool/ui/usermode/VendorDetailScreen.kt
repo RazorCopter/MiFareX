@@ -84,6 +84,7 @@ fun VendorDetailScreen(
         var showDryRun by remember(v.id) { mutableStateOf(false) }
         var showShareSheet by remember(v.id) { mutableStateOf(false) }
         val writePlan = remember(v.keysJson, v.payloadJson, v.tagType) { viewModel.analyzeWritePlan(v) }
+        val isWritable = remember(v.keysJson, v.payloadJson, v.tagType) { viewModel.vendorIsWritable(v) }
         val hasKeys = remember(v.keysJson) {
             try { v.keysJson != "[]" && v.keysJson.isNotBlank() } catch (_: Exception) { false }
         }
@@ -116,10 +117,13 @@ fun VendorDetailScreen(
             }
         ) { padding ->
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                // Main content
+                val hasActiveOverlay = writeState !is NfcWriteState.Idle ||
+                    testState !is NfcTestState.Idle ||
+                    readState !is NfcReadState.Idle
+                // Main content (blurred behind active NFC overlays on Android 12+)
                 VendorDetailContent(
                     vendor = v,
-                    isWritable = viewModel.vendorIsWritable(v),
+                    isWritable = isWritable,
                     hasKeys = hasKeys,
                     onStartWrite = { showWriteConfirmation = true },
                     onStartDryRun = {
@@ -128,7 +132,13 @@ fun VendorDetailScreen(
                     },
                     onStartTest = { viewModel.startTestKeys() },
                     onStartRead = { viewModel.startReadFlow() },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (hasActiveOverlay && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
+                                Modifier.blur(20.dp)
+                            else Modifier
+                        )
                 )
 
                 // Write overlay states
@@ -676,12 +686,7 @@ private fun VerifyingOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .then(
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
-                    Modifier.blur(20.dp)
-                else Modifier
-            )
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.75f)),
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp).widthIn(max = 520.dp)) {
@@ -720,12 +725,7 @@ private fun WritingOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .then(
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
-                    Modifier.blur(20.dp)
-                else Modifier
-            )
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.75f)),
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp).widthIn(max = 520.dp)) {

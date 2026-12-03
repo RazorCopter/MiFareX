@@ -35,3 +35,19 @@ data class VendorExportBundle(
     val vendors: List<VendorConfig>,
     val uids: List<UidEntry> = emptyList()
 )
+
+/**
+ * Compact DTO for QR Code sharing. Excludes device-local metadata (id, stats, timestamps, iconUri)
+ * and stores keys/payload as structured objects instead of double-escaped JSON strings.
+ */
+@Serializable
+data class QrVendorPayload(
+    val v: Int = 2,
+    val name: String,
+    val subtitle: String? = null,
+    val category: VendorCategory = VendorCategory.CUSTOM,
+    val notes: String? = null,
+    val tagType: TagType = TagType.MIFARE_CLASSIC_1K,
+    val keys: List<SectorKey> = emptyList(),
+    val payload: PayloadConfig = PayloadConfig()
+)

@@ -17,6 +17,8 @@ data class BlockWriteResult(
         3 -> "Dati non sono 16 byte"
         4 -> "Autenticazione fallita"
         5 -> "Verifica read-back fallita"
+        6 -> "Blocco non in formato Value Block"
+        7 -> "Saldo insufficiente o overflow del Value Block"
         -1 -> "Errore I/O durante la scrittura"
         else -> "Errore sconosciuto (codice $resultCode)"
     }

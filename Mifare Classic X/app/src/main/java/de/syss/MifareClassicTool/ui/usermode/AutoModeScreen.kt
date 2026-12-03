@@ -35,6 +35,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -45,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,10 +72,19 @@ import de.syss.MifareClassicTool.ui.components.PremiumScreenBackground
 @Composable
 fun AutoModeScreen(onBackClick: () -> Unit, viewModel: VendorWriteViewModel) {
     val autoState by viewModel.autoModeState.collectAsStateWithLifecycle()
+    var autoRearmEnabled by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         viewModel.startAutoMode()
         onDispose { viewModel.stopAutoMode() }
+    }
+
+    LaunchedEffect(autoState, autoRearmEnabled) {
+        val done = autoState as? AutoModeState.Done ?: return@LaunchedEffect
+        if (autoRearmEnabled && done.result is WriteOperationResult.Success) {
+            kotlinx.coroutines.delay(2000L)
+            viewModel.resetAutoMode()
+        }
     }
 
     Scaffold(
@@ -100,9 +111,17 @@ fun AutoModeScreen(onBackClick: () -> Unit, viewModel: VendorWriteViewModel) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 when (val state = autoState) {
                     is AutoModeState.Off -> Unit
-                    is AutoModeState.Listening -> ListeningPanel()
+                    is AutoModeState.Listening -> ListeningPanel(
+                        autoRearmEnabled = autoRearmEnabled,
+                        onToggleAutoRearm = { autoRearmEnabled = it }
+                    )
                     is AutoModeState.Writing -> WritingPanel(state.vendorName)
-                    is AutoModeState.Done -> DonePanel(state.vendorName, state.result) { viewModel.resetAutoMode() }
+                    is AutoModeState.Done -> DonePanel(
+                        vendorName = state.vendorName,
+                        result = state.result,
+                        autoRearmEnabled = autoRearmEnabled,
+                        onContinue = { viewModel.resetAutoMode() }
+                    )
                     is AutoModeState.UnknownUid -> UnknownUidDialog(
                         uid = state.uid,
                         viewModel = viewModel,
@@ -115,7 +134,10 @@ fun AutoModeScreen(onBackClick: () -> Unit, viewModel: VendorWriteViewModel) {
 }
 
 @Composable
-private fun ListeningPanel() {
+private fun ListeningPanel(
+    autoRearmEnabled: Boolean,
+    onToggleAutoRearm: (Boolean) -> Unit
+) {
     OperationCard {
         MctxModeBadge("Auto mode armato")
         NfcRingsAnimation(color = MaterialTheme.colorScheme.primary, isWriting = false, size = 144.dp)
@@ -127,6 +149,27 @@ private fun ListeningPanel() {
             textAlign = TextAlign.Center
         )
         NfcProgressStepper(activeStep = 0)
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Riarmo automatico (2s)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Pronto per programmazione in serie dopo successo",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = autoRearmEnabled, onCheckedChange = onToggleAutoRearm)
+            }
+        }
         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(
@@ -153,7 +196,12 @@ private fun WritingPanel(vendorName: String) {
 }
 
 @Composable
-private fun DonePanel(vendorName: String, result: WriteOperationResult, onContinue: () -> Unit) {
+private fun DonePanel(
+    vendorName: String,
+    result: WriteOperationResult,
+    autoRearmEnabled: Boolean,
+    onContinue: () -> Unit
+) {
     val success = result is WriteOperationResult.Success
     val partial = result is WriteOperationResult.Partial
     val iconColor = when {
@@ -186,7 +234,7 @@ private fun DonePanel(vendorName: String, result: WriteOperationResult, onContin
         Text(label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         Text(vendorName, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         if (success) {
-            MctxModeBadge("Read-back completato")
+            MctxModeBadge(if (autoRearmEnabled) "Riarmo automatico tra 2s…" else "Read-back completato")
         } else {
             val detail = when (result) {
                 is WriteOperationResult.Error -> result.message

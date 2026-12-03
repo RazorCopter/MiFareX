@@ -47,7 +47,7 @@ interface OperationLogDao {
      */
     @Query(
         """
-        SELECT date(timestamp / 1000, 'unixepoch') AS day, COUNT(*) AS count
+        SELECT date(timestamp / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS count
         FROM operation_logs
         WHERE timestamp >= :sinceMs
         GROUP BY day
@@ -107,4 +107,8 @@ interface OperationLogDao {
         ORDER BY (SELECT MAX(timestamp) FROM operation_logs ol2 WHERE ol2.uid = operation_logs.uid AND ol2.vendorId = :vendorId) DESC
     """)
     suspend fun getUidsForVendor(vendorId: String): List<String>
+
+    /** Return successful write operations (MANUAL_WRITE + AUTO_WRITE). */
+    @Query("SELECT COUNT(*) FROM operation_logs WHERE type IN ('MANUAL_WRITE','AUTO_WRITE') AND outcome = 'SUCCESS'")
+    suspend fun getSuccessfulWriteCount(): Int
 }

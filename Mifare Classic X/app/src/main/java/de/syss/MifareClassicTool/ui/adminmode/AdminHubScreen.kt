@@ -72,7 +72,11 @@ fun AdminHubScreen(
     currentThemeMode: ThemeMode = ThemeMode.AUTO,
     onThemeModeChanged: (ThemeMode) -> Unit = {},
     useDynamicColor: Boolean = true,
-    onDynamicColorToggle: (Boolean) -> Unit = {}
+    onDynamicColorToggle: (Boolean) -> Unit = {},
+    biometricLockEnabled: Boolean = true,
+    onBiometricLockToggle: (Boolean) -> Unit = {},
+    flagSecureEnabled: Boolean = true,
+    onFlagSecureToggle: (Boolean) -> Unit = {}
 ) {
     val actions = listOf(
         AdminAction("Nuovo vendor", "Crea chiavi, payload e regole per un nuovo profilo.", Icons.Filled.AddBusiness, onClick = onCreateVendor),
@@ -125,6 +129,15 @@ fun AdminHubScreen(
                         onThemeModeChanged = onThemeModeChanged,
                         useDynamicColor = useDynamicColor,
                         onDynamicColorToggle = onDynamicColorToggle
+                    )
+                }
+                // Security & Privacy settings
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    SecuritySettingsCard(
+                        biometricLockEnabled = biometricLockEnabled,
+                        onBiometricLockToggle = onBiometricLockToggle,
+                        flagSecureEnabled = flagSecureEnabled,
+                        onFlagSecureToggle = onFlagSecureToggle
                     )
                 }
             }
@@ -184,6 +197,63 @@ private fun ThemeSelectorCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(checked = useDynamicColor, onCheckedChange = onDynamicColorToggle)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecuritySettingsCard(
+    biometricLockEnabled: Boolean,
+    onBiometricLockToggle: (Boolean) -> Unit,
+    flagSecureEnabled: Boolean,
+    onFlagSecureToggle: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    Icons.Filled.Security,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text("Sicurezza e privacy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Blocco biometrico / PIN", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Richiede sblocco all'avvio e dopo 2 min in background",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = biometricLockEnabled, onCheckedChange = onBiometricLockToggle)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Protezione anti-screenshot", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Blocca screenshot e anteprima app recenti (FLAG_SECURE)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = flagSecureEnabled, onCheckedChange = onFlagSecureToggle)
             }
         }
     }

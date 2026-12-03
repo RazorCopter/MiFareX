@@ -306,6 +306,12 @@ fun StatsScreen(
                                         total = uiState.totalOperations,
                                         color = MaterialTheme.colorScheme.error
                                     )
+                                    OutcomeRow(
+                                        label = "Bloccate",
+                                        count = uiState.blockedCount,
+                                        total = uiState.totalOperations,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
                                 }
                             }
                         }
@@ -340,12 +346,24 @@ private fun StatCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Medium
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium
+                )
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = color.copy(alpha = 0.8f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             Text(
                 value,
                 style = MaterialTheme.typography.headlineSmall,

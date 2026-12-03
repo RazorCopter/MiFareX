@@ -103,7 +103,11 @@ fun MctxNavGraph(
     currentThemeMode: ThemeMode = ThemeMode.AUTO,
     onThemeModeChanged: (ThemeMode) -> Unit = {},
     useDynamicColor: Boolean = true,
-    onDynamicColorToggle: (Boolean) -> Unit = {}
+    onDynamicColorToggle: (Boolean) -> Unit = {},
+    biometricLockEnabled: Boolean = true,
+    onBiometricLockToggle: (Boolean) -> Unit = {},
+    flagSecureEnabled: Boolean = true,
+    onFlagSecureToggle: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showAddVendorSheet by remember { mutableStateOf(false) }
@@ -177,7 +181,11 @@ fun MctxNavGraph(
                 currentThemeMode = currentThemeMode,
                 onThemeModeChanged = onThemeModeChanged,
                 useDynamicColor = useDynamicColor,
-                onDynamicColorToggle = onDynamicColorToggle
+                onDynamicColorToggle = onDynamicColorToggle,
+                biometricLockEnabled = biometricLockEnabled,
+                onBiometricLockToggle = onBiometricLockToggle,
+                flagSecureEnabled = flagSecureEnabled,
+                onFlagSecureToggle = onFlagSecureToggle
             )
         }
 

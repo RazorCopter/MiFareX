@@ -29,8 +29,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import de.syss.MifareClassicTool.data.importexport.MctParseResult
 import de.syss.MifareClassicTool.data.model.TagType
 import de.syss.MifareClassicTool.data.model.VendorCategory
+import de.syss.MifareClassicTool.data.model.WriteMode
 import de.syss.MifareClassicTool.ui.components.getCategoryColor
 import de.syss.MifareClassicTool.ui.components.getCategoryIcon
 import de.syss.MifareClassicTool.ui.components.MctxModeBadge
@@ -51,10 +53,21 @@ fun VendorEditorScreen(
 ) {
     val isEditing = vendorId != null
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val iconPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri -> uri?.let { viewModel.onIconPicked(it) } }
+
+    val mctImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { viewModel.importFromMctFile(it) } }
+
+    LaunchedEffect(viewModel.importFeedback) {
+        val msg = viewModel.importFeedback ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearImportFeedback()
+    }
 
     LaunchedEffect(vendorId) {
         vendorId?.let { viewModel.loadVendor(it) }
@@ -69,6 +82,7 @@ fun VendorEditorScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             TopAppBar(
@@ -225,6 +239,56 @@ fun VendorEditorScreen(
                     }
                 }
 
+                if (viewModel.outOfRangeCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    "${viewModel.outOfRangeCount} voci superano i ${viewModel.tagType.sectorCount} settori di ${viewModel.tagType.displayName}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            TextButton(
+                                onClick = { viewModel.pruneOutOfRangeEntries() },
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            ) {
+                                Text("Rimuovi voci fuori range", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // === Import from MCT dump / .keys ===
+                OutlinedButton(
+                    onClick = { mctImportLauncher.launch(arrayOf("text/plain", "application/octet-stream", "*/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.UploadFile, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Importa da Dump MCT o file .keys")
+                }
+
                 HorizontalDivider()
 
                 // === Sector Keys Section ===
@@ -232,8 +296,17 @@ fun VendorEditorScreen(
 
                 HorizontalDivider()
 
-                // === Payload Blocks Section ===
-                PayloadBlocksSection(viewModel)
+                // === Write Mode Selector ===
+                WriteModeSelectorSection(viewModel)
+
+                // === Payload Section (Data Blocks or Value Blocks) ===
+                val isValueMode = viewModel.writeMode == WriteMode.VALUE_BLOCK_INCREMENT ||
+                    viewModel.writeMode == WriteMode.VALUE_BLOCK_DECREMENT
+                if (isValueMode) {
+                    ValueBlockOpsSection(viewModel)
+                } else {
+                    PayloadBlocksSection(viewModel)
+                }
 
                 Spacer(modifier = Modifier.height(32.dp))
                 }
@@ -267,6 +340,93 @@ fun VendorEditorScreen(
             }
         )
     }
+
+    viewModel.pendingMctImport?.let { pending ->
+        MctImportPreviewDialog(
+            result = pending,
+            currentTagType = viewModel.tagType,
+            onDismiss = { viewModel.dismissPendingMctImport() },
+            onConfirm = { skipZero, autoAdjust ->
+                viewModel.applyPendingMctImport(skipZeroBlocks = skipZero, autoAdjustTagType = autoAdjust)
+            }
+        )
+    }
+}
+
+@Composable
+private fun MctImportPreviewDialog(
+    result: MctParseResult,
+    currentTagType: TagType,
+    onDismiss: () -> Unit,
+    onConfirm: (skipZeroBlocks: Boolean, autoAdjustTagType: Boolean) -> Unit
+) {
+    var skipZeroBlocks by remember { mutableStateOf(true) }
+    var autoAdjustTagType by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.UploadFile, null, tint = MaterialTheme.colorScheme.primary) },
+        title = {
+            Text(
+                when (result) {
+                    is MctParseResult.Dump -> "Anteprima Import Dump MCT"
+                    is MctParseResult.KeyFile -> "Anteprima Import File .keys"
+                    is MctParseResult.Error -> "Errore Import"
+                }
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (result) {
+                    is MctParseResult.Dump -> {
+                        val blocksCount = if (skipZeroBlocks) result.nonZeroBlocks.size else result.allBlocks.size
+                        Text(
+                            "Rilevati ${result.keys.size} chiavi e $blocksCount blocchi dati " +
+                                "(${result.zeroBlocks.size} blocchi vuoti a zero)."
+                        )
+                        if (result.suggestedTagType.sectorCount > currentTagType.sectorCount) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = autoAdjustTagType, onCheckedChange = { autoAdjustTagType = it })
+                                Text(
+                                    "Aggiorna Tipo Tag a ${result.suggestedTagType.displayName}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                        if (result.zeroBlocks.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = skipZeroBlocks, onCheckedChange = { skipZeroBlocks = it })
+                                Text(
+                                    "Ignora blocchi vuoti (tutti zeri)",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                    is MctParseResult.KeyFile -> {
+                        Text("Verranno importate ${result.keysHex.size} chiavi uniche sui settori target.")
+                        if (result.truncatedCount > 0) {
+                            Text(
+                                "Avviso: ${result.truncatedCount} chiavi aggiuntive sono state escluse " +
+                                    "(limite di ${de.syss.MifareClassicTool.data.importexport.MctDumpParser.MAX_KEYS_FROM_FILE} chiavi per evitare timeout NFC).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    is MctParseResult.Error -> Text(result.message)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(skipZeroBlocks, autoAdjustTagType) }) {
+                Text("Applica")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Annulla") }
+        }
+    )
 }
 
 @Composable
@@ -484,8 +644,9 @@ private fun SectorKeysSection(viewModel: VendorEditorViewModel) {
                 )
 
                 val hexRegex = remember { Regex("^[0-9A-Fa-f]*$") }
+                val maxSector = viewModel.tagType.sectorCount - 1
                 val parsedSector = newKeySector.toIntOrNull()
-                val sectorError = newKeySector.isNotBlank() && (parsedSector == null || parsedSector !in 0..39)
+                val sectorError = newKeySector.isNotBlank() && (parsedSector == null || parsedSector !in 0..maxSector)
                 val keyAError = newKeyA.isNotBlank() && (newKeyA.length != 12 || !newKeyA.matches(hexRegex))
                 val keyBError = newKeyB.isNotBlank() && (newKeyB.length != 12 || !newKeyB.matches(hexRegex))
 
@@ -507,9 +668,9 @@ private fun SectorKeysSection(viewModel: VendorEditorViewModel) {
                     isError = sectorError,
                     supportingText = {
                         if (sectorError) {
-                            Text("Deve essere 0-39", color = MaterialTheme.colorScheme.error)
+                            Text("Deve essere 0-$maxSector (${viewModel.tagType.displayName})", color = MaterialTheme.colorScheme.error)
                         } else {
-                            Text("0-based (0 = 1° settore)")
+                            Text("0-based (0..$maxSector)")
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -540,7 +701,7 @@ private fun SectorKeysSection(viewModel: VendorEditorViewModel) {
                             val stripped = it.replace(" ", "").uppercase()
                             if (stripped.length <= 12 && stripped.matches(hexRegex)) newKeyB = stripped 
                         },
-                        label = { Text("Key B (obbligatoria)") },
+                        label = { Text("Key B (opzionale)") },
                         placeholder = { Text("FFFFFFFFFFFF") },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
@@ -566,7 +727,7 @@ private fun SectorKeysSection(viewModel: VendorEditorViewModel) {
                     modifier = Modifier.align(Alignment.End),
                     enabled = newKeySector.isNotBlank()
                             && !sectorError
-                            && newKeyB.isNotBlank()
+                            && (newKeyA.isNotBlank() || newKeyB.isNotBlank())
                             && !keyBError
                             && !keyAError
                 ) {
@@ -683,10 +844,13 @@ private fun PayloadBlocksSection(viewModel: VendorEditorViewModel) {
                 )
 
                 val hexRegex = remember { Regex("^[0-9A-Fa-f]*$") }
+                val maxSector = viewModel.tagType.sectorCount - 1
                 val parsedSector = newBlockSector.toIntOrNull()
-                val sectorError = newBlockSector.isNotBlank() && (parsedSector == null || parsedSector !in 0..39)
+                val sectorError = newBlockSector.isNotBlank() && (parsedSector == null || parsedSector !in 0..maxSector)
+                val minBlock = if (parsedSector == 0) 1 else 0
+                val maxDataBlock = if (parsedSector != null && parsedSector >= 32) 14 else 2
                 val parsedBlock = newBlockBlock.toIntOrNull()
-                val blockError = newBlockBlock.isNotBlank() && (parsedBlock == null || parsedBlock !in 0..2)
+                val blockError = newBlockBlock.isNotBlank() && (parsedBlock == null || parsedBlock !in minBlock..maxDataBlock)
                 val dataError = newBlockData.isNotBlank() && (newBlockData.length != 32 || !newBlockData.matches(hexRegex))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -698,9 +862,9 @@ private fun PayloadBlocksSection(viewModel: VendorEditorViewModel) {
                         isError = sectorError,
                         supportingText = {
                             if (sectorError) {
-                                Text("Deve essere 0-39", color = MaterialTheme.colorScheme.error)
+                                Text("Deve essere 0-$maxSector", color = MaterialTheme.colorScheme.error)
                             } else {
-                                Text("0-based (0 = 1° settore)")
+                                Text("0-based (0..$maxSector)")
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -709,15 +873,19 @@ private fun PayloadBlocksSection(viewModel: VendorEditorViewModel) {
                     )
                     OutlinedTextField(
                         value = newBlockBlock,
-                        onValueChange = { if (it.length <= 1) newBlockBlock = it },
-                        label = { Text("Blocco (0, 1, 2)") },
-                        placeholder = { Text("0, 1, 2") },
+                        onValueChange = { if (it.length <= 2) newBlockBlock = it },
+                        label = { Text("Blocco ($minBlock..$maxDataBlock)") },
+                        placeholder = { Text("$minBlock..$maxDataBlock") },
                         isError = blockError,
                         supportingText = {
                             if (blockError) {
-                                Text("Solo 0, 1, 2! (3 è il Trailer)", color = MaterialTheme.colorScheme.error)
+                                Text(
+                                    if (parsedSector == 0) "S0/B0 protetto; usa 1..2"
+                                    else "Consentiti $minBlock..$maxDataBlock (escluso trailer)",
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             } else {
-                                Text("Solo blocchi dati 0, 1, 2")
+                                Text("Blocchi dati $minBlock..$maxDataBlock")
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -747,7 +915,7 @@ private fun PayloadBlocksSection(viewModel: VendorEditorViewModel) {
                     onClick = {
                         val sector = newBlockSector.toIntOrNull() ?: return@Button
                         val block = newBlockBlock.toIntOrNull() ?: return@Button
-                        if (block in 0..2) {
+                        if (sector in 0..maxSector && block in minBlock..maxDataBlock) {
                             viewModel.addWriteBlock(sector, block, newBlockData)
                             showAddBlockSheet = false
                         }
@@ -762,6 +930,269 @@ private fun PayloadBlocksSection(viewModel: VendorEditorViewModel) {
                 ) {
                     Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
+                    Text("Aggiungi")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WriteModeSelectorSection(viewModel: VendorEditorViewModel) {
+    val isValueMode = viewModel.writeMode == WriteMode.VALUE_BLOCK_INCREMENT ||
+        viewModel.writeMode == WriteMode.VALUE_BLOCK_DECREMENT
+    var pendingModeSwitch by remember { mutableStateOf<WriteMode?>(null) }
+
+    SectionHeader("Modalità di Scrittura")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !isValueMode,
+            onClick = {
+                if (isValueMode) {
+                    if (viewModel.valueBlockOps.isNotEmpty()) {
+                        pendingModeSwitch = WriteMode.SELECTIVE_BLOCKS
+                    } else {
+                        viewModel.writeMode = WriteMode.SELECTIVE_BLOCKS
+                    }
+                }
+            },
+            label = { Text("Blocchi Dati (Hex)") },
+            leadingIcon = if (!isValueMode) {
+                { Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp)) }
+            } else null
+        )
+        FilterChip(
+            selected = isValueMode,
+            onClick = {
+                if (!isValueMode) {
+                    if (viewModel.writeBlocks.isNotEmpty()) {
+                        pendingModeSwitch = WriteMode.VALUE_BLOCK_INCREMENT
+                    } else {
+                        viewModel.writeMode = WriteMode.VALUE_BLOCK_INCREMENT
+                    }
+                }
+            },
+            label = { Text("Value Block (+/-)") },
+            leadingIcon = if (isValueMode) {
+                { Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp)) }
+            } else null
+        )
+    }
+
+    pendingModeSwitch?.let { targetMode ->
+        val switchingToValue = targetMode == WriteMode.VALUE_BLOCK_INCREMENT
+        AlertDialog(
+            onDismissRequest = { pendingModeSwitch = null },
+            icon = { Icon(Icons.Filled.Warning, null, tint = MaterialTheme.colorScheme.tertiary) },
+            title = { Text("Cambiare modalità di scrittura?") },
+            text = {
+                Text(
+                    if (switchingToValue) {
+                        "Hai ${viewModel.writeBlocks.size} blocchi dati configurati. Salvando in modalità Value Block, i blocchi dati non verranno conservati."
+                    } else {
+                        "Hai ${viewModel.valueBlockOps.size} operazioni Value Block configurate. Salvando in modalità Blocchi Dati, le operazioni Value Block non verranno conservate."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.writeMode = targetMode
+                    pendingModeSwitch = null
+                }) { Text("Cambia modalità") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingModeSwitch = null }) { Text("Annulla") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ValueBlockOpsSection(viewModel: VendorEditorViewModel) {
+    SectionHeader("Operazioni Value Block")
+
+    viewModel.valueBlockOps.forEach { op ->
+        key(System.identityHashCode(op)) {
+            val dismissState = rememberSwipeToDismissBoxState(
+                confirmValueChange = {
+                    if (it == SwipeToDismissBoxValue.EndToStart) {
+                        val idx = viewModel.valueBlockOps.indexOf(op)
+                        if (idx >= 0) viewModel.removeValueBlockOp(idx)
+                        true
+                    } else false
+                }
+            )
+            SwipeToDismissBox(
+                state = dismissState,
+                enableDismissFromStartToEnd = false,
+                backgroundContent = {
+                    val color by animateColorAsState(
+                        when (dismissState.targetValue) {
+                            SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
+                            else -> Color.Transparent
+                        }
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 4.dp)
+                            .background(color, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 20.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "Rimuovi",
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            ) {
+                val isInc = op.operation == WriteMode.VALUE_BLOCK_INCREMENT
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                "S${op.sector} B${op.block}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                if (isInc) "Incremento" else "Decremento",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isInc) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer
+                        ) {
+                            Text(
+                                text = "${if (isInc) "+" else "-"}${op.value}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isInc) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var showAddOpSheet by remember { mutableStateOf(false) }
+
+    OutlinedButton(
+        onClick = { showAddOpSheet = true },
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+    ) {
+        Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Aggiungi Operazione Valore")
+    }
+
+    if (showAddOpSheet) {
+        ModalBottomSheet(onDismissRequest = { showAddOpSheet = false }) {
+            var sectorText by remember { mutableStateOf("") }
+            var blockText by remember { mutableStateOf("") }
+            var valueText by remember { mutableStateOf("") }
+            var operation by remember { mutableStateOf(WriteMode.VALUE_BLOCK_INCREMENT) }
+
+            val maxSector = viewModel.tagType.sectorCount - 1
+            val parsedSector = sectorText.toIntOrNull()
+            val sectorError = sectorText.isNotBlank() && (parsedSector == null || parsedSector !in 0..maxSector)
+            val minBlock = if (parsedSector == 0) 1 else 0
+            val maxDataBlock = if (parsedSector != null && parsedSector >= 32) 14 else 2
+            val parsedBlock = blockText.toIntOrNull()
+            val blockError = blockText.isNotBlank() && (parsedBlock == null || parsedBlock !in minBlock..maxDataBlock)
+            val parsedValue = valueText.toIntOrNull()
+            val valueError = valueText.isNotBlank() && (parsedValue == null || parsedValue <= 0)
+
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Nuova Operazione Value Block",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = operation == WriteMode.VALUE_BLOCK_INCREMENT,
+                        onClick = { operation = WriteMode.VALUE_BLOCK_INCREMENT },
+                        label = { Text("Incrementa (+)") }
+                    )
+                    FilterChip(
+                        selected = operation == WriteMode.VALUE_BLOCK_DECREMENT,
+                        onClick = { operation = WriteMode.VALUE_BLOCK_DECREMENT },
+                        label = { Text("Decrementa (-)") }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = sectorText,
+                        onValueChange = { sectorText = it },
+                        label = { Text("Settore") },
+                        placeholder = { Text("1") },
+                        isError = sectorError,
+                        supportingText = { Text(if (sectorError) "0-$maxSector" else "0..$maxSector") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                    OutlinedTextField(
+                        value = blockText,
+                        onValueChange = { if (it.length <= 2) blockText = it },
+                        label = { Text("Blocco") },
+                        placeholder = { Text("$minBlock..$maxDataBlock") },
+                        isError = blockError,
+                        supportingText = { Text("$minBlock..$maxDataBlock") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                }
+                OutlinedTextField(
+                    value = valueText,
+                    onValueChange = { valueText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Valore intero (> 0)") },
+                    placeholder = { Text("100") },
+                    isError = valueError,
+                    supportingText = { if (valueError) Text("Inserisci un intero positivo") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                Button(
+                    onClick = {
+                        val s = parsedSector ?: return@Button
+                        val b = parsedBlock ?: return@Button
+                        val v = parsedValue ?: return@Button
+                        viewModel.addValueBlockOp(s, b, v, operation)
+                        showAddOpSheet = false
+                    },
+                    modifier = Modifier.align(Alignment.End),
+                    enabled = sectorText.isNotBlank() && !sectorError &&
+                        blockText.isNotBlank() && !blockError &&
+                        valueText.isNotBlank() && !valueError
+                ) {
+                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text("Aggiungi")
                 }
             }
