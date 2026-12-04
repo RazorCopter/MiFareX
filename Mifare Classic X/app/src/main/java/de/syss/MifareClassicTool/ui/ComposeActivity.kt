@@ -2,7 +2,6 @@ package de.syss.MifareClassicTool.ui
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.content.IntentFilter
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Build
@@ -19,7 +18,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -45,7 +43,7 @@ class ComposeActivity : FragmentActivity() {
 
     private var nfcAdapter: NfcAdapter? = null
     private var pendingIntent: PendingIntent? = null
-    private var nfcFilters: Array<IntentFilter>? = null
+    private var isActivityResumed: Boolean = false
 
     private val vendorWriteViewModel: VendorWriteViewModel by viewModels()
 
@@ -181,16 +179,16 @@ class ComposeActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (isUnlocked) {
-            enableNfcForegroundDispatch()
-        }
+        isActivityResumed = true
+        enableNfcForegroundDispatch()
         // Trigger auto-backup (best-effort, every 24h)
         lifecycleScope.launch { AutoBackupManager.runIfNeeded(this@ComposeActivity) }
     }
 
     override fun onPause() {
-        super.onPause()
+        isActivityResumed = false
         disableNfcForegroundDispatch()
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -222,27 +220,29 @@ class ComposeActivity : FragmentActivity() {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
         pendingIntent = PendingIntent.getActivity(this, 0, intent, flags)
-        val ndef = IntentFilter(NfcAdapter.ACTION_TECH_DISCOVERED)
-        nfcFilters = arrayOf(ndef)
     }
 
     private fun enableNfcForegroundDispatch() {
-        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (!isActivityResumed) return
+        val adapter = nfcAdapter ?: return
+        if (!adapter.isEnabled) return
         try {
-            nfcAdapter?.enableForegroundDispatch(
-                this, pendingIntent, nfcFilters,
-                arrayOf(
-                    arrayOf("android.nfc.tech.MifareClassic"),
-                    arrayOf("android.nfc.tech.NfcA")
-                )
-            )
-        } catch (_: IllegalStateException) {}
+            // Passing null filters & techLists intercepts all NFC intents (NDEF/TECH/TAG)
+            // while MiFareX is in the foreground, preventing the system app chooser.
+            adapter.enableForegroundDispatch(this, pendingIntent, null, null)
+        } catch (_: IllegalStateException) {
+        } catch (_: SecurityException) {
+        }
     }
 
     private fun disableNfcForegroundDispatch() {
+        val adapter = nfcAdapter ?: return
+        if (!adapter.isEnabled) return
         try {
-            nfcAdapter?.disableForegroundDispatch(this)
-        } catch (_: IllegalStateException) {}
+            adapter.disableForegroundDispatch(this)
+        } catch (_: IllegalStateException) {
+        } catch (_: SecurityException) {
+        }
     }
 
     @Suppress("DEPRECATION")

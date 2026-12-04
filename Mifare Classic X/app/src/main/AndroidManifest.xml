@@ -48,7 +48,7 @@
             android:configChanges="orientation|screenSize"
             android:label="@string/app_name"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/SplashTheme" >
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -70,8 +70,7 @@
             android:targetActivity=".ui.ComposeActivity"
             android:name=".ComposeActivityNfcAlias"
             android:label="@string/app_name"
-            android:exported="true"
-            android:launchMode="singleTop" >
+            android:exported="true" >
             <intent-filter>
                 <action android:name="android.nfc.action.TECH_DISCOVERED" />
             </intent-filter>
